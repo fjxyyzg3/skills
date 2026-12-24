@@ -27,10 +27,10 @@
 
 **Acceptance:** `run-codex.mjs` 固定构造 `gpt-6.3-astra` + `max` + `-s read-only --ephemeral --no-read-memories` 参数，无损透传多行中文提示词，对五类故障（未安装、认证失败、超时、非零退出、空输出）返回结构化 Fail-open JSON 并彻底清理临时目录；`SKILL.md` 与参考文档保持 Driver 身份中立且配置 `allow_implicit_invocation: false`。
 
-- [ ] **Step 1 (RED):** 先编写 `skills/codex-pair/tests/run-codex.test.mjs` 与 `skills/codex-pair/tests/structure.test.mjs`（覆盖固定 CLI 参数、stdin / `--prompt-file` 多行中文传递、五类故障分类、临时目录零残留、Driver 身份中立性及 `allow_implicit_invocation: false`），运行 `node --test skills/codex-pair/tests/*.test.mjs` 确认因模块与文件尚未创建而失败。
-- [ ] **Step 2 (GREEN):** 实现 `skills/codex-pair/scripts/run-codex.mjs`、`skills/codex-pair/SKILL.md`、`skills/codex-pair/agents/openai.yaml` 与 `skills/codex-pair/references/role-prompts.md`。
-- [ ] **Step 3 (Verify & Refactor):** 运行 `node --test skills/codex-pair/tests/*.test.mjs` 与 `node --test skills/auto-using-skills/tests/routing-integrity.test.mjs`，确认全部测试通过且无临时目录残留，整理代码细节后复测。
-- [ ] **Step 4 (Checkpoint):** 通过 `git-workflow` 对 `skills/codex-pair/` 执行 checkpoint 提交，记录 commit hash 与 subject。
+- [x] **Step 1 (RED):** 先编写 `skills/codex-pair/tests/run-codex.test.mjs` 与 `skills/codex-pair/tests/structure.test.mjs`（覆盖固定 CLI 参数、stdin / `--prompt-file` 多行中文传递、五类故障分类、临时目录零残留、Driver 身份中立性及 `allow_implicit_invocation: false`），运行 `node --test skills/codex-pair/tests/*.test.mjs` 确认因模块与文件尚未创建而失败。
+- [x] **Step 2 (GREEN):** 实现 `skills/codex-pair/scripts/run-codex.mjs`、`skills/codex-pair/SKILL.md`、`skills/codex-pair/agents/openai.yaml` 与 `skills/codex-pair/references/role-prompts.md`。
+- [x] **Step 3 (Verify & Refactor):** 运行 `node --test skills/codex-pair/tests/*.test.mjs` 与 `node --test skills/auto-using-skills/tests/routing-integrity.test.mjs`，确认全部测试通过且无临时目录残留，整理代码细节后复测。
+- [x] **Step 4 (Checkpoint):** 通过 `git-workflow` 对 `skills/codex-pair/` 执行 checkpoint 提交，记录 commit hash 与 subject。
 
 ---
 

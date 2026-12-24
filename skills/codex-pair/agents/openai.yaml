@@ -1,0 +1,7 @@
+interface:
+  display_name: "Codex Pair"
+  short_description: "Invoke Codex CLI as a read-only Navigator and Adversarial Reviewer"
+  default_prompt: "Use $codex-pair to run a read-only, context-isolated Codex review or consultation."
+
+policy:
+  allow_implicit_invocation: false
