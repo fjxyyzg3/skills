@@ -67,10 +67,10 @@
 
 **Acceptance:** `review-spec` 与 `review-code` 保持手动触发（`allow_implicit_invocation: false`）、审查契约与报告模板；非 Codex 宿主默认经 `codex-pair` 调用 `codex` CLI 只读 reviewer 并将执行方式记为 `Codex CLI（gpt-6.3-astra / max）`；Codex 宿主 `spawn_agent` 路径同步更新为 `gpt-6.3-astra` 与 `max`；失败时显式降级并标注具体失败阶段与原因；文案保持 Driver 身份中立。
 
-- [ ] **Step 1 (RED):** 编写 `skills/review-spec/tests/structure.test.mjs` 与 `skills/review-code/tests/structure.test.mjs`，验证 `codex-pair` 调度路径、`gpt-6.3-astra` / `max` 参数、`Codex CLI（gpt-6.3-astra / max）` 执行方式、显式降级要求、手动触发策略及 Driver 身份中立性，运行测试确认尚未改写前失败。
-- [ ] **Step 2 (GREEN):** 更新 `skills/review-spec/SKILL.md`、`skills/review-spec/evals/evals.json`、`skills/review-code/SKILL.md` 与 `skills/review-code/evals/evals.json`。
-- [ ] **Step 3 (Verify):** 运行 `node --test skills/review-spec/tests/*.test.mjs skills/review-code/tests/*.test.mjs skills/auto-using-skills/tests/*.test.mjs`，确认全部通过。
-- [ ] **Step 4 (Checkpoint):** 通过 `git-workflow` 对 `review-spec` 与 `review-code` 的改动执行 checkpoint 提交，记录 commit hash 与 subject。
+- [x] **Step 1 (RED):** 编写 `skills/review-spec/tests/structure.test.mjs` 与 `skills/review-code/tests/structure.test.mjs`，验证 `codex-pair` 调度路径、`gpt-6.3-astra` / `max` 参数、`Codex CLI（gpt-6.3-astra / max）` 执行方式、显式降级要求、手动触发策略及 Driver 身份中立性，运行测试确认尚未改写前失败。
+- [x] **Step 2 (GREEN):** 更新 `skills/review-spec/SKILL.md`、`skills/review-spec/evals/evals.json`、`skills/review-code/SKILL.md` 与 `skills/review-code/evals/evals.json`。
+- [x] **Step 3 (Verify):** 运行 `node --test skills/review-spec/tests/*.test.mjs skills/review-code/tests/*.test.mjs skills/auto-using-skills/tests/*.test.mjs`，确认全部通过。
+- [x] **Step 4 (Checkpoint):** 通过 `git-workflow` 对 `review-spec` 与 `review-code` 的改动执行 checkpoint 提交，记录 commit hash 与 subject。
 
 ---
 

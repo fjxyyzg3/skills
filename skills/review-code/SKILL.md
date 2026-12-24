@@ -44,18 +44,18 @@ reviewer 只返回审查结果：Findings、证据缺口和总体建议；可以
 默认把审查委派给一个专用 subagent；主 agent 负责准备输入和返回最终报告，不在 subagent 之外并行执行第二份审查。
 
 1. 按运行环境委派：
-   - **Codex**：调用 `spawn_agent`。
+   - **非 Codex 宿主（默认主路径）**：通过 `codex-pair`（角色：`static-reviewer`，调用 `scripts/run-codex.mjs`，固定 `codex exec -m gpt-6.3-astra --effort max -s read-only --ephemeral --no-read-memories`）执行独立只读静态 reviewer，严格隔离上下文，仅向 stdin 提示词显式传入 `spec_path`、`repository_root`、代码范围、`evidence_limits` 以及本 skill 的静态“审查契约”与 `<REVIEWER-SUBAGENT-STOP>`，严禁运行任何验证命令。
+   - **Codex 宿主（兼容路径）**：调用 `spawn_agent`。
      - 代码审查使用 `fork_context: false`，让 reviewer 只依赖 prompt 中显式传入的 `spec_path`、仓库、范围和证据边界。
-     - Codex 下固定传 `model: "gpt-6-astra"` 和 `reasoning_effort: "high"`，即使当前会话模型不同也不能省略 `model` 或让 reviewer 继承父模型。
+     - Codex 下固定传 `model: "gpt-6.3-astra"` 和 `reasoning_effort: "max"`，即使当前会话模型不同也不能省略 `model` 或让 reviewer 继承父模型。
      - `agents/openai.yaml` 只提供 UI 元数据；reviewer 模型由 `spawn_agent.model` 指定。
-   - **非 Codex**：使用当前环境原生的 subagent 机制，不传入 Codex 专用模型名或参数。
 2. reviewer prompt 必须要求：读取 `spec_path`，只审查明确的代码范围，遵循本 skill 的静态审查契约，只返回 reviewer 结果（Findings、证据缺口和总体建议），不输出主 agent 的最终报告表格、执行方式、验证边界或降级说明，不修改文件，也不进入 scope、修复或实施。
-3. 当前环境没有 subagent 能力、委派失败或无法启动 reviewer 时，由当前 agent 降级执行完整审查。降级报告必须在“审查概览”中明确写出 `执行方式：当前 agent 降级审查（原因：<原因>）`；不要静默降级。
+3. 当 `codex` CLI 不可用、认证失败、超时、异常退出或返回空输出，或 Codex 宿主委派失败、无法启动 reviewer 时，由当前 agent 降级执行完整审查。降级报告必须在“审查概览”中明确写出 `执行方式：当前 agent 降级审查（原因：<具体阶段与原因>）`；不要静默降级。
 
 ## 主 agent 与 reviewer 的输出边界
 
-- reviewer 成功启动且主 agent 收到 reviewer 的最终结果时，主 agent 必须将执行方式记为 `专用 subagent`；不能因为 reviewer 没有自行填写执行方式，或因为当前 agent 没有再次调用 `spawn_agent`，就改写成降级审查。
-- 只有没有发起委派、委派调用失败、reviewer 无法启动，或没有收到 reviewer 的最终结果时，主 agent 才能执行降级审查；降级原因必须对应实际发生的阶段，不要笼统写成“没有可用的 spawn_agent”。
+- 非 Codex 宿主经 `codex-pair` 成功收到 reviewer 最终结果时，主 agent 必须将执行方式记为 `Codex CLI（gpt-6.3-astra / max）`；Codex 宿主经 `spawn_agent` 成功收到最终结果时，记为 `专用 subagent（gpt-6.3-astra / max）`。不能因为 reviewer 没有自行填写执行方式，或因为当前 agent 没有再次委派，就改写成降级审查。
+- 只有没有发起委派、CLI 或委派调用失败、reviewer 无法启动，或没有收到 reviewer 的最终结果时，主 agent 才能执行降级审查；降级原因必须对应实际发生的阶段与错误，不要笼统写成“没有可用的 spawn_agent”。
 - 主 agent 负责把 reviewer 结果汇总成最终报告、统计 P0/P1/P2、补齐输入、验证边界和证据边界；不要把 reviewer 的输出协议当成最终报告协议，也不要在 reviewer 之外并行执行第二份完整审查。
 
 ## 收集证据
@@ -133,7 +133,7 @@ reviewer 只返回审查结果：Findings、证据缺口和总体建议；可以
 | Spec | `<绝对路径>` |
 | Commits | <commit 列表或无> |
 | Local changes | <文件列表或无> |
-| 执行方式 | <专用 subagent / 当前 agent 降级审查及原因> |
+| 执行方式 | <Codex CLI（gpt-6.3-astra / max） / 专用 subagent（gpt-6.3-astra / max） / 当前 agent 降级审查及原因> |
 | 验证边界 | 未运行验证命令；结论仅来自静态代码审查 |
 | 证据边界 | <一句话说明关键缺口或“无”> |
 
