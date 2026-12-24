@@ -47,10 +47,10 @@
 
 **Acceptance:** `scope` 在落 spec 校验后、提交审阅前自动触发 `codex-pair`（`spec-challenger`）并定义事实修正/取舍呈交与降级披露（轻量按需）；`debug` 在多轮受阻或疑难根因时按需触发 `debug-consultant` 且坚持假设须实证；`implement` 在阶段 4 本地验证通过后、`finalize` 前自动触发 `code-blind-reviewer`，包含证据核实、边界内 `P0/P1` 最多 1 轮修复复核、超边界或未收敛 `P0` 交用户拍板、Fail-open 披露及完成报告“Codex 异构审查”小节；三份 Skill 均不硬编码特定 Driver 身份且原有校验与结构单测全部通过。
 
-- [ ] **Step 1 (Baseline & RED):** 运行现有 `node --test skills/scope/tests/*.test.mjs skills/debug/tests/*.test.mjs skills/implement/tests/*.test.mjs` 确认基线，在三个 `structure.test.mjs` 中补充针对 `codex-pair` 协作协议与 Driver 身份中立性的断言，运行测试确认因 Skill 尚未改写而失败。
-- [ ] **Step 2 (GREEN):** 按 Spec 更新 `skills/scope/SKILL.md`、`skills/debug/SKILL.md` 与 `skills/implement/SKILL.md`，保持原有硬性关口、校验脚本引用、修复契约字段与 Git 生命周期边界不变。
-- [ ] **Step 3 (Verify):** 运行 `node --test skills/scope/tests/*.test.mjs skills/debug/tests/*.test.mjs skills/implement/tests/*.test.mjs skills/auto-using-skills/tests/*.test.mjs`，确认全部通过。
-- [ ] **Step 4 (Checkpoint):** 通过 `git-workflow` 对本任务改动的三个 Skill 与单测执行 checkpoint 提交，记录 commit hash 与 subject。
+- [x] **Step 1 (Baseline & RED):** 运行现有 `node --test skills/scope/tests/*.test.mjs skills/debug/tests/*.test.mjs skills/implement/tests/*.test.mjs` 确认基线，在三个 `structure.test.mjs` 中补充针对 `codex-pair` 协作协议与 Driver 身份中立性的断言，运行测试确认因 Skill 尚未改写而失败。
+- [x] **Step 2 (GREEN):** 按 Spec 更新 `skills/scope/SKILL.md`、`skills/debug/SKILL.md` 与 `skills/implement/SKILL.md`，保持原有硬性关口、校验脚本引用、修复契约字段与 Git 生命周期边界不变。
+- [x] **Step 3 (Verify):** 运行 `node --test skills/scope/tests/*.test.mjs skills/debug/tests/*.test.mjs skills/implement/tests/*.test.mjs skills/auto-using-skills/tests/*.test.mjs`，确认全部通过。
+- [x] **Step 4 (Checkpoint):** 通过 `git-workflow` 对本任务改动的三个 Skill 与单测执行 checkpoint 提交，记录 commit hash 与 subject。
 
 ---
 

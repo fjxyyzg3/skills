@@ -74,5 +74,11 @@ description: Implement approved product, code, or bug-fix work end to end after 
 
 1. 核对覆盖全部 `source` 硬约束与修复边界，执行并记录逐项验收结果与实际验证证据；任一必需验收失败或未执行时不得以 `complete` 结束。
 2. 按 `scope` 的「wiki 落地判断」复核 `wiki_target` 并调用 `wiki` 同步实际结果（无需用户单独确认；无需更新则跳过）。
-3. 检查 `git status -sb` 与 diff，区分任务修改与 `prepare` 前已有修改，调用 `git-workflow` `finalize`（传入真实结果 `complete` | `blocked` | `verification_failed` | `awaiting_review`）。`finalize` 返回前不得报告持久化修改已完成。
-4. 完成报告须包含：变更摘要、逐项验收结果与验证证据、剩余风险、branch/worktree、commit hash + subject、push 远端分支、PR/merge/cleanup 状态及未执行 Git 动作原因。
+3. **Codex 异构盲审（`codex-pair`）**：在 `git-workflow` `finalize` 前，自动调用 `codex-pair`（角色：`code-blind-reviewer`，只读、上下文隔离：仅传 `source`、仓库/worktree 根目录、本次实现的 commits 与本地变更范围及证据边界，不附带主 Agent 推理辩护）执行异构盲审：
+   - 主 Agent 须用代码、文档或测试事实逐条核实每条 Finding（不盲从，采纳与反驳均留依据）。
+   - 确属实且不改变 `source` 决策边界与修复范围的 `P0 / P1`：由主 Agent 独占修复、重跑相关验证与回归，再触发最多 1 轮 Codex 复核（仅聚焦修复改动与未结 Finding）。
+   - 涉及改变需求/技术决策、扩大范围，或 1 轮复核后仍未收敛的 `P0`：停止自动收尾，汇总双方论据与证据交用户拍板（未解决前不得以 `complete` `finalize`，按真实状态以 `awaiting_review` 或 `blocked` 处理）。
+   - 经事实证伪的误报或非阻塞 `P2` 改进建议：记录核实依据，不阻塞收尾。
+   - 若 `codex` CLI 不可用、认证失败、超时或异常退出：按 Fail-open 显式降级不阻断，须在完成报告中写明“未完成 Codex 异构盲审（原因：<阶段与错误>）”，严禁静默跳过。
+4. 检查 `git status -sb` 与 diff，区分任务修改与 `prepare` 前已有修改，调用 `git-workflow` `finalize`（传入真实结果 `complete` | `blocked` | `verification_failed` | `awaiting_review`）。`finalize` 返回前不得报告持久化修改已完成。
+5. 完成报告须包含：变更摘要、逐项验收结果与验证证据、**Codex 异构审查**（执行状态或降级原因、Finding 核实与处理清单、复核结论）、剩余风险、branch/worktree、commit hash + subject、push 远端分支、PR/merge/cleanup 状态及未执行 Git 动作原因。

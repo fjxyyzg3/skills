@@ -58,11 +58,14 @@ B. 不落 spec —— 在当前对话中生成实施契约；确认后执行，�
 - **A. 落 spec**：
   1. 写前调 `git-workflow` `prepare`。
   2. 按下方骨架写入 `docs/scope/<YYYY-MM-DD>-<slug>.md`（用户指定既有路径则沿用）。
-  3. 运行 `node <skill>/scripts/validate-spec.mjs <spec>` 校验结构与占位符，并完成语义自审后交用户审阅；审阅修改期间沿用同一 Git 上下文，不重复 `prepare`、不提前 `checkpoint` 或 `finalize`，改动影响 wiki 时自行同步目标。
+  3. 运行 `node <skill>/scripts/validate-spec.mjs <spec>` 校验结构与占位符并完成语义自审；随后在提交用户审阅前，自动调用 `codex-pair`（角色：`spec-challenger`，只读、上下文隔离：仅传 spec 绝对路径、仓库根目录、已确认决策摘要与证据边界，不传主 Agent 推理辩护）执行一轮方案挑刺：
+     - 主 Agent 须用代码与文档事实逐条核实 Codex 的 Finding；客观事实错误、遗漏的明显边界或文档内部矛盾由主 Agent 直接修正并重跑 `validate-spec.mjs`；涉及产品或架构取舍的分歧保留双方论据随待审 spec 一并交给用户决策。
+     - 若 `codex` CLI 不可用、认证失败、超时或异常退出，按 Fail-open 显式降级不阻断提交待审，但在提交审阅消息中写明“未完成 Codex 异构方案挑刺（原因：<阶段与错误>）”，严禁静默跳过。
+     - 审阅修改期间沿用同一 Git 上下文，不重复 `prepare`、不提前 `checkpoint` 或 `finalize`，改动影响 wiki 时自行同步目标。
   4. 批准后回写 `> 状态：已批准 <YYYY-MM-DD>`，运行 `node <skill>/scripts/validate-spec.mjs <spec> --approved`，调 `git-workflow` `checkpoint` 仅处理当前 spec。
   5. 调 `implement`（`source_kind: approved-spec`、`source: <spec 路径>`、`wiki_target: <目标 | none>`、`git_state: prepared`），不二次确认 plan。若用户仅保留 spec 暂不实施或取消，调 `git-workflow` `finalize`（`awaiting_review` / `blocked`）。
 - **B. 不落 spec**：
-  1. 不写文件；按下方骨架输出对话精简版（目标、决策基线、设计视图、预估改动面、验收），语义自审后请用户确认。
+  1. 不写文件；按下方骨架输出对话精简版（目标、决策基线、设计视图、预估改动面、验收），语义自审后请用户确认。轻量改动默认不强制调用 Codex；存在高风险、跨模块疑虑或用户要求时，可按需调用 `codex-pair`（`spec-challenger`），同样遵守事实核实与失败显式降级披露。
   2. 确认后调 `implement`（`source_kind: confirmed-conversation`、`source: <完整对话契约>`、`wiki_target: <目标 | none>`、`git_state: unprepared`），不生成 `docs/scope/` 或 `docs/plans/`。
 
 ## wiki 落地判断

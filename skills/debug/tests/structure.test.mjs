@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const FORBIDDEN_DRIVER_TERMS = /\b(?:AGY|Antigravity|Gemini|Claude)\b/iu;
 
 test('debug skill references packaged fix-contract validator and required handoff fields', async () => {
   const skill = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
@@ -23,4 +24,12 @@ test('the handoff retains its owner, Git stages and terminal boundary', async ()
     check(section);
     assert.throws(() => check(section.replaceAll(token, 'omitted')), assert.AssertionError);
   }
+});
+
+test('debug skill integrates on-demand codex-pair debug-consultant with empirical verification and Driver neutrality', async () => {
+  const skill = await readFile(path.join(skillRoot, 'SKILL.md'), 'utf8');
+  assert.match(skill, /codex-pair/u);
+  assert.match(skill, /debug-consultant/u);
+  assert.match(skill, /降级/u);
+  assert.doesNotMatch(skill, FORBIDDEN_DRIVER_TERMS);
 });
