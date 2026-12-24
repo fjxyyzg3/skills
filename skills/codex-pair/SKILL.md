@@ -30,6 +30,7 @@ node <codex-pair-skill>/scripts/run-codex.mjs \
 - **固定底层命令**：
   `codex exec -m gpt-6.3-astra --effort max -s read-only --ephemeral --no-read-memories -C <cwd> -o <tmpOut> -`
   （四个标准工程角色在脚本中锁定 `gpt-6.3-astra` 与 `max`，拒绝不符覆盖；仅 `--role custom` 允许覆盖模型或推理强度。）
+- **双超时保护**：默认总超时 `1800000ms`（30 分钟，`--timeout-ms`）+ 无输出空闲超时 `300000ms`（5 分钟，`--idle-timeout-ms`），两者均接受 `(0, 2147483647]` 范围内的有限正毫秒数（`0` 不禁用超时），以先触发者为准。子进程在 `stdout` 或 `stderr` 产生任意新输出时自动重置空闲计时器，既避免大型仓库多轮审查被提前终止，也能快速回收真正卡死的进程。
 - **兜底直调**：若环境无法定位 `scripts/run-codex.mjs`，可直接运行上述 `codex exec` 命令（显式保留全部固定参数，并在读取 `<tmpOut>` 后清理临时文件）。
 - **宿主沙箱说明**：若宿主终端默认在无网络或受限沙箱中执行，仅对该单条 CLI 调用放开网络与本机 Codex 认证访问；Codex 子进程自身仍由 `-s read-only` 严格限制只读。
 

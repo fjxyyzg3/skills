@@ -26,6 +26,7 @@ codex exec -m gpt-6.3-astra --effort max -s read-only --ephemeral --no-read-memo
 
 - 提示词经 stdin 或 `--prompt-file` 传入，避免跨平台命令行转义失真。
 - 最终消息写入系统临时目录（`-o`），读取后于 `finally` 清理，不向目标仓库或 worktree 写入未跟踪临时文件。
+- 采用双超时保护：默认总超时上限 `30` 分钟（`--timeout-ms`，`1800000ms`）叠加无输出空闲超时 `5` 分钟（`--idle-timeout-ms`，`300000ms`），两者均接受 `(0, 2147483647]` 范围内的有限正毫秒数（`0` 不禁用超时）并以先触发者为准；子进程在 `stdout`/`stderr` 持续产生非空输出时自动重置空闲计时器，超时后尽力终止进程树（若结果返回前捕获终止错误，则在 `error` 中附加诊断信息；不保证完整回收）。
 - stdout 输出统一 JSON（含 `ok`、`status`、`failureStage`、`error`、`output`、`stderr`、`durationMs`），支持 `unavailable`、`auth_error`、`timeout`、`exec_error`、`empty_output` 五类故障分类。
 
 ## 工程 Skill 分级接入总览

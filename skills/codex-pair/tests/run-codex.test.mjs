@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,10 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   DEFAULT_EFFORT,
+  DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_MODEL,
+  DEFAULT_TIMEOUT_MS,
   MAX_STDERR_SUMMARY_CHARS,
   buildCodexArgs,
   classifyFailure,
+  parseCliArgs,
   runCodex,
   summarizeStderr,
 } from '../scripts/run-codex.mjs';
@@ -396,4 +400,280 @@ test('classifyFailure and summarizeStderr avoid 401 false positives and bound st
   const summary = summarizeStderr(longText, 100);
   assert.ok(summary.startsWith('...(truncated)\n'));
   assert.ok(summary.length <= 120);
+});
+
+test('dual timeout defaults to 30m total and 5m idle, resets idle timer on live output, kills silent hangs on idle timeout, and enforces total timeout cap', async () => {
+  assert.equal(DEFAULT_TIMEOUT_MS, 1_800_000);
+  assert.equal(DEFAULT_IDLE_TIMEOUT_MS, 300_000);
+
+  const parsedDefaults = parseCliArgs([]);
+  assert.equal(parsedDefaults.timeoutMs, 1_800_000);
+  assert.equal(parsedDefaults.idleTimeoutMs, 300_000);
+
+  const parsedCustom = parseCliArgs(['--timeout-ms', '900000', '--idle-timeout-ms', '120000']);
+  assert.equal(parsedCustom.timeoutMs, 900_000);
+  assert.equal(parsedCustom.idleTimeoutMs, 120_000);
+
+  const parsedMax = parseCliArgs(['--timeout-ms', '2147483647', '--idle-timeout-ms', '2147483647']);
+  assert.equal(parsedMax.timeoutMs, 2_147_483_647);
+  assert.equal(parsedMax.idleTimeoutMs, 2_147_483_647);
+
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms']), /Missing value for --idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms', '0']), /--idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms', '-10']), /--idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms', 'abc']), /--idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms', 'Infinity']), /--idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--idle-timeout-ms', '2147483648']), /--idle-timeout-ms/u);
+  assert.throws(() => parseCliArgs(['--timeout-ms', '2147483648']), /--timeout-ms/u);
+
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-dual-timeout-'));
+  const tempRoot = path.join(sandbox, 'tmp-root');
+  await mkdir(tempRoot, { recursive: true });
+
+  try {
+    // 1a. Live stdout-only output past idleTimeoutMs resets idle timer independently and succeeds
+    const stdoutOnlyBin = await createFakeCodex(
+      sandbox,
+      `
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const outPath = args[args.indexOf('-o') + 1];
+let ticks = 0;
+process.stdout.write('stdout 0\\n');
+const iv = setInterval(() => {
+  ticks += 1;
+  process.stdout.write('stdout heartbeat ' + ticks + '\\n');
+  if (ticks >= 7) {
+    clearInterval(iv);
+    writeFileSync(outPath, 'stdout ok', 'utf8');
+    process.exit(0);
+  }
+}, 120);
+`,
+      'stdout-only',
+    );
+    const stdoutRes = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test stdout liveness',
+      codexBin: stdoutOnlyBin,
+      idleTimeoutMs: 500,
+      timeoutMs: 10_000,
+      tmpBaseDir: tempRoot,
+    });
+    assert.equal(stdoutRes.ok, true);
+    assert.equal(stdoutRes.status, 'ok');
+    assert.equal(stdoutRes.output, 'stdout ok');
+    assert.ok(stdoutRes.durationMs >= 700, `expected stdout-only run to exceed idleTimeoutMs, got ${stdoutRes.durationMs}ms`);
+
+    // 1b. Live stderr-only output past idleTimeoutMs resets idle timer independently and succeeds
+    const stderrOnlyBin = await createFakeCodex(
+      sandbox,
+      `
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const outPath = args[args.indexOf('-o') + 1];
+let ticks = 0;
+process.stderr.write('stderr 0\\n');
+const iv = setInterval(() => {
+  ticks += 1;
+  process.stderr.write('stderr heartbeat ' + ticks + '\\n');
+  if (ticks >= 7) {
+    clearInterval(iv);
+    writeFileSync(outPath, 'stderr ok', 'utf8');
+    process.exit(0);
+  }
+}, 120);
+`,
+      'stderr-only',
+    );
+    const stderrRes = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test stderr liveness',
+      codexBin: stderrOnlyBin,
+      idleTimeoutMs: 500,
+      timeoutMs: 10_000,
+      tmpBaseDir: tempRoot,
+    });
+    assert.equal(stderrRes.ok, true);
+    assert.equal(stderrRes.status, 'ok');
+    assert.equal(stderrRes.output, 'stderr ok');
+    assert.ok(stderrRes.durationMs >= 700, `expected stderr-only run to exceed idleTimeoutMs, got ${stderrRes.durationMs}ms`);
+
+    // 2a. Silent hang from start triggers idle timeout promptly even when total timeout is much larger
+    const silentHangBin = await createFakeCodex(sandbox, `setTimeout(() => {}, 10000);`, 'silent-hang');
+    const idleRes = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test silent hang',
+      codexBin: silentHangBin,
+      idleTimeoutMs: 350,
+      timeoutMs: 10_000,
+      tmpBaseDir: tempRoot,
+    });
+    assert.equal(idleRes.ok, false);
+    assert.equal(idleRes.status, 'timeout');
+    assert.equal(idleRes.failureStage, 'timeout');
+    assert.match(idleRes.error, /idle timeout/u);
+    assert.match(idleRes.error, /350ms/u);
+    assert.ok(idleRes.durationMs < 4000, `idle timeout should settle promptly, got ${idleRes.durationMs}ms`);
+
+    // 2b. Active output followed by silence measures idle timeout from the last output
+    const stallAfterOutputBin = await createFakeCodex(
+      sandbox,
+      `
+let ticks = 0;
+process.stderr.write('initial\\n');
+const iv = setInterval(() => {
+  ticks += 1;
+  process.stderr.write('tick ' + ticks + '\\n');
+  if (ticks >= 3) {
+    clearInterval(iv);
+    setTimeout(() => process.exit(0), 10000);
+  }
+}, 120);
+`,
+      'stall-after-output',
+    );
+    const stallRes = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test stall after output',
+      codexBin: stallAfterOutputBin,
+      idleTimeoutMs: 350,
+      timeoutMs: 10_000,
+      tmpBaseDir: tempRoot,
+    });
+    assert.equal(stallRes.ok, false);
+    assert.equal(stallRes.status, 'timeout');
+    assert.equal(stallRes.failureStage, 'timeout');
+    assert.match(stallRes.error, /idle timeout/u);
+    assert.ok(stallRes.durationMs >= 650, `expected stall idle timeout after active ticks, got ${stallRes.durationMs}ms`);
+    assert.ok(stallRes.durationMs < 4000, `stall idle timeout should settle promptly, got ${stallRes.durationMs}ms`);
+
+    // 3. Noisy loop spanning multiple idle windows still hits hard total timeout cap (with bounded fallback exit)
+    const chattyLoopBin = await createFakeCodex(
+      sandbox,
+      `
+process.stderr.write('loop start\\n');
+const iv = setInterval(() => process.stderr.write('still looping\\n'), 80);
+setTimeout(() => { clearInterval(iv); process.exit(0); }, 8000);
+`,
+      'chatty-loop',
+    );
+    const totalCapRes = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test total cap',
+      codexBin: chattyLoopBin,
+      idleTimeoutMs: 350,
+      timeoutMs: 900,
+      tmpBaseDir: tempRoot,
+    });
+    assert.equal(totalCapRes.ok, false);
+    assert.equal(totalCapRes.status, 'timeout');
+    assert.equal(totalCapRes.failureStage, 'timeout');
+    assert.match(totalCapRes.error, /timed out after 900ms/u);
+    assert.doesNotMatch(totalCapRes.error, /idle timeout/u);
+    assert.ok(totalCapRes.durationMs >= 850, `expected noisy loop to run across idle windows until total cap, got ${totalCapRes.durationMs}ms`);
+    assert.ok(totalCapRes.durationMs < 4000, `total timeout cap should settle promptly, got ${totalCapRes.durationMs}ms`);
+
+    // 4. Child error emitted during timeout teardown preserves timeout classification and destroys streams
+    let destroyedStdin = false;
+    let destroyedStdout = false;
+    let destroyedStderr = false;
+    let unrefCalled = false;
+    const keepLoopAlive = setTimeout(() => {}, 5000);
+    let teardownErrRes;
+    try {
+      teardownErrRes = await runCodex({
+        cwd: sandbox,
+        role: 'spec-challenger',
+        prompt: 'test teardown error race',
+        idleTimeoutMs: 60,
+        timeoutMs: 5000,
+        tmpBaseDir: tempRoot,
+        spawnFn: () => {
+          const fakeChild = new EventEmitter();
+          fakeChild.pid = 0; // avoids invoking real OS kill on non-existent pid while still awaiting terminateProcessTree
+          fakeChild.exitCode = null;
+          fakeChild.kill = () => {};
+          fakeChild.unref = () => {
+            unrefCalled = true;
+          };
+          fakeChild.stdin = Object.assign(new EventEmitter(), {
+            end: () => {},
+            destroy: () => {
+              destroyedStdin = true;
+              // Emit child error during teardown before grace timer / close settles
+              fakeChild.emit('error', new Error('teardown pipe fault'));
+            },
+          });
+          fakeChild.stdout = Object.assign(new EventEmitter(), {
+            destroy: () => {
+              destroyedStdout = true;
+            },
+          });
+          fakeChild.stderr = Object.assign(new EventEmitter(), {
+            destroy: () => {
+              destroyedStderr = true;
+            },
+          });
+          return fakeChild;
+        },
+      });
+    } finally {
+      clearTimeout(keepLoopAlive);
+    }
+    assert.equal(teardownErrRes.ok, false);
+    assert.equal(teardownErrRes.status, 'timeout');
+    assert.equal(teardownErrRes.failureStage, 'timeout');
+    assert.match(teardownErrRes.error, /idle timeout/u);
+    assert.match(teardownErrRes.error, /teardown pipe fault/u);
+    assert.equal(destroyedStdin, true);
+    assert.equal(destroyedStdout, true);
+    assert.equal(destroyedStderr, true);
+    assert.equal(unrefCalled, true);
+
+    // 5. Invalid CLI --idle-timeout-ms returns structured JSON with exit code 2
+    let badExitCode = 0;
+    let badStdout = '';
+    try {
+      await execFileAsync(process.execPath, [scriptEntry, '--idle-timeout-ms', '0']);
+    } catch (err) {
+      badExitCode = err.code;
+      badStdout = err.stdout;
+    }
+    assert.equal(badExitCode, 2);
+    const badJson = JSON.parse(badStdout);
+    assert.equal(badJson.ok, false);
+    assert.equal(badJson.failureStage, 'input');
+    assert.match(badJson.error, /--idle-timeout-ms/u);
+
+    // 6. Invalid programmatic timeoutMs / idleTimeoutMs returns structured input error
+    for (const badOpts of [
+      { idleTimeoutMs: 0 },
+      { idleTimeoutMs: Number.POSITIVE_INFINITY },
+      { idleTimeoutMs: 2_147_483_648 },
+      { timeoutMs: -5 },
+      { timeoutMs: Number.NaN },
+      { timeoutMs: 2_147_483_648 },
+    ]) {
+      const badRes = await runCodex({
+        cwd: sandbox,
+        role: 'spec-challenger',
+        prompt: 'test',
+        tmpBaseDir: tempRoot,
+        ...badOpts,
+      });
+      assert.equal(badRes.ok, false);
+      assert.equal(badRes.failureStage, 'input');
+    }
+
+    const remainingTemp = await readdir(tempRoot);
+    assert.deepEqual(remainingTemp, [], 'dual timeout runs must leave no residual temp dirs');
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
 });

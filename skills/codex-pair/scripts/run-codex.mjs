@@ -9,7 +9,9 @@ import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_MODEL = 'gpt-6.3-astra';
 export const DEFAULT_EFFORT = 'max';
-export const DEFAULT_TIMEOUT_MS = 300_000;
+export const DEFAULT_TIMEOUT_MS = 1_800_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+const MAX_TIMER_MS = 2_147_483_647;
 export const MAX_CAPTURE_BYTES = 16 * 1024;
 export const MAX_STDERR_SUMMARY_CHARS = 2000;
 
@@ -292,7 +294,10 @@ export async function runCodex(options = {}) {
   const role = options.role ?? 'custom';
   const model = options.model ?? DEFAULT_MODEL;
   const effort = options.effort ?? DEFAULT_EFFORT;
-  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const timeoutMs =
+    options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : Number(options.timeoutMs);
+  const idleTimeoutMs =
+    options.idleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : Number(options.idleTimeoutMs);
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const codexBin = options.codexBin ?? 'codex';
   const skipGitRepoCheck = Boolean(options.skipGitRepoCheck);
@@ -329,6 +334,22 @@ export async function runCodex(options = {}) {
       status: 'exec_error',
       failureStage: 'input',
       error: `Standard role "${role}" pins model="${DEFAULT_MODEL}" and effort="${DEFAULT_EFFORT}"; use --role custom to override.`,
+    });
+  }
+
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
+    return makeResult({
+      status: 'exec_error',
+      failureStage: 'input',
+      error: `timeoutMs must be a positive number <= ${MAX_TIMER_MS}.`,
+    });
+  }
+
+  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0 || idleTimeoutMs > MAX_TIMER_MS) {
+    return makeResult({
+      status: 'exec_error',
+      failureStage: 'input',
+      error: `idleTimeoutMs must be a positive number <= ${MAX_TIMER_MS}.`,
     });
   }
 
@@ -391,16 +412,32 @@ export async function runCodex(options = {}) {
     const execOutcome = await new Promise((resolve) => {
       const stderrBuf = createTailBuffer();
       let timedOut = false;
+      let timeoutKind = null;
       let killWarning = null;
       let settled = false;
-      let timer = null;
+      let totalTimer = null;
+      let idleTimer = null;
       let graceTimer = null;
+
+      const clearAllTimers = () => {
+        if (totalTimer) {
+          clearTimeout(totalTimer);
+          totalTimer = null;
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+      };
 
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
-        if (graceTimer) clearTimeout(graceTimer);
+        clearAllTimers();
         const drained = stderrBuf.end();
         resolve({
           ...value,
@@ -414,39 +451,78 @@ export async function runCodex(options = {}) {
       try {
         child = spawnFn(spec.command, spec.args, spec.options);
       } catch (err) {
-        finish({ spawnError: err, exitCode: null, timedOut: false });
+        finish({ spawnError: err, exitCode: null, timedOut: false, timeoutKind: null });
         return;
       }
 
-      timer = setTimeout(async () => {
+      const triggerTimeout = async (kind) => {
+        if (timedOut || settled) return;
         timedOut = true;
+        timeoutKind = kind;
+        if (totalTimer) {
+          clearTimeout(totalTimer);
+          totalTimer = null;
+        }
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
         const termResult = await terminateProcessTree(child);
         if (!termResult.terminated && termResult.error) {
-          killWarning = termResult.error;
+          killWarning = killWarning ? `${killWarning}; ${termResult.error}` : termResult.error;
         }
         child.stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
+        if (settled) {
+          child.unref?.();
+          return;
+        }
         graceTimer = setTimeout(() => {
           child.unref?.();
-          finish({ spawnError: null, exitCode: child.exitCode, timedOut: true });
+          finish({ spawnError: null, exitCode: child.exitCode, timedOut: true, timeoutKind });
         }, 150);
         graceTimer.unref?.();
-      }, timeoutMs);
+      };
 
-      // Drain stdout so child never blocks on a full pipe without accumulating unbounded memory.
-      child.stdout?.resume();
+      const resetIdleTimer = () => {
+        if (timedOut || settled) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          void triggerTimeout('idle');
+        }, idleTimeoutMs);
+      };
+
+      totalTimer = setTimeout(() => {
+        void triggerTimeout('total');
+      }, timeoutMs);
+      resetIdleTimer();
+
+      // Drain stdout so child never blocks on a full pipe without accumulating unbounded memory,
+      // and treat any non-empty stdout/stderr output as liveness signal for idle timeout.
+      child.stdout?.on('data', (chunk) => {
+        if (chunk && chunk.length > 0) {
+          resetIdleTimer();
+        }
+      });
       child.stderr?.on('data', (chunk) => {
+        if (chunk && chunk.length > 0) {
+          resetIdleTimer();
+        }
         stderrBuf.push(chunk);
       });
       child.stdin?.on('error', () => {
         // Ignore EPIPE when child exits before consuming stdin.
       });
       child.on('error', (err) => {
-        finish({ spawnError: err, exitCode: null, timedOut });
+        if (timedOut) {
+          killWarning = killWarning ? `${killWarning}; ${err.message}` : err.message;
+          return;
+        }
+        finish({ spawnError: err, exitCode: null, timedOut: false, timeoutKind: null });
       });
       child.on('close', (code) => {
-        finish({ spawnError: null, exitCode: code, timedOut });
+        finish({ spawnError: null, exitCode: code, timedOut, timeoutKind });
       });
 
       child.stdin?.end(promptText, 'utf8');
@@ -465,11 +541,15 @@ export async function runCodex(options = {}) {
       });
     } else if (execOutcome.timedOut) {
       const suffix = execOutcome.killWarning ? ` (${execOutcome.killWarning})` : '';
+      const errorMsg =
+        execOutcome.timeoutKind === 'idle'
+          ? `Codex CLI produced no output for ${idleTimeoutMs}ms (idle timeout)${suffix}.`
+          : `Codex CLI timed out after ${timeoutMs}ms${suffix}.`;
       result = makeResult({
         status: 'timeout',
         failureStage: 'timeout',
         exitCode: execOutcome.exitCode,
-        error: `Codex CLI timed out after ${timeoutMs}ms${suffix}.`,
+        error: errorMsg,
         stderr: stderrSummary,
       });
     } else if (execOutcome.exitCode !== 0) {
@@ -537,6 +617,7 @@ export function parseCliArgs(argv) {
     model: DEFAULT_MODEL,
     effort: DEFAULT_EFFORT,
     timeoutMs: DEFAULT_TIMEOUT_MS,
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
     skipGitRepoCheck: false,
     promptFile: null,
     codexBin: 'codex',
@@ -561,10 +642,16 @@ export function parseCliArgs(argv) {
       opts.effort = next();
     } else if (arg === '--timeout-ms') {
       const parsed = Number(next());
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        throw new Error('--timeout-ms must be a positive number');
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TIMER_MS) {
+        throw new Error(`--timeout-ms must be a positive number <= ${MAX_TIMER_MS}`);
       }
       opts.timeoutMs = parsed;
+    } else if (arg === '--idle-timeout-ms') {
+      const parsed = Number(next());
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_TIMER_MS) {
+        throw new Error(`--idle-timeout-ms must be a positive number <= ${MAX_TIMER_MS}`);
+      }
+      opts.idleTimeoutMs = parsed;
     } else if (arg === '--skip-git-repo-check') {
       opts.skipGitRepoCheck = true;
     } else if (arg === '--codex-bin') {
@@ -611,7 +698,7 @@ async function main() {
 
   if (opts.help) {
     process.stdout.write(
-      'Usage: node run-codex.mjs [--cwd <dir>] [--role <role>] [--prompt-file <file>] [--model <id>] [--effort <level>] [--timeout-ms <ms>] [--skip-git-repo-check]\n',
+      'Usage: node run-codex.mjs [--cwd <dir>] [--role <role>] [--prompt-file <file>] [--model <id>] [--effort <level>] [--timeout-ms <ms>] [--idle-timeout-ms <ms>] [--skip-git-repo-check]\n',
     );
     process.exitCode = 0;
     return;
