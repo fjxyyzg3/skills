@@ -71,9 +71,20 @@ export function summarizeStderr(raw, maxChars = MAX_STDERR_SUMMARY_CHARS) {
 function createTailBuffer(maxBytes = MAX_CAPTURE_BYTES) {
   const decoder = new StringDecoder('utf8');
   let text = '';
+  let sawAuthError = false;
+  let overlap = '';
+  const checkAuth = (piece) => {
+    if (sawAuthError || !piece) return;
+    const windowText = overlap + piece;
+    if (AUTH_ERROR_RE.test(windowText)) {
+      sawAuthError = true;
+    }
+    overlap = windowText.slice(-256);
+  };
   return {
     push(chunk) {
       const piece = Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
+      checkAuth(piece);
       text += piece;
       if (Buffer.byteLength(text, 'utf8') > maxBytes) {
         // Keep the latest tail without splitting UTF-8 code points.
@@ -84,8 +95,10 @@ function createTailBuffer(maxBytes = MAX_CAPTURE_BYTES) {
       }
     },
     end() {
-      text += decoder.end();
-      return text;
+      const tail = decoder.end();
+      checkAuth(tail);
+      text += tail;
+      return { text, sawAuthError };
     },
   };
 }
@@ -170,6 +183,7 @@ function terminateProcessTree(child) {
   if (process.platform === 'win32') {
     return new Promise((resolve) => {
       let done = false;
+      let killer = null;
       const settle = (value) => {
         if (done) return;
         done = true;
@@ -178,6 +192,12 @@ function terminateProcessTree(child) {
       };
 
       const killTimer = setTimeout(() => {
+        try {
+          killer?.kill();
+          killer?.unref?.();
+        } catch {
+          // ignore
+        }
         try {
           child.kill();
         } catch {
@@ -188,10 +208,11 @@ function terminateProcessTree(child) {
       killTimer.unref?.();
 
       try {
-        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
           stdio: 'ignore',
           windowsHide: true,
         });
+        killer.unref?.();
         killer.on('error', (err) => {
           try {
             child.kill();
@@ -234,24 +255,18 @@ function terminateProcessTree(child) {
       }
     }
     const escalate = setTimeout(() => {
-      if (child.exitCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
         try {
-          process.kill(-child.pid, 'SIGKILL');
+          child.kill('SIGKILL');
         } catch {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
+          // ignore
         }
       }
-      resolve({ terminated: child.exitCode !== null, error: null });
-    }, 300);
-    escalate.unref?.();
-    child.once('close', () => {
-      clearTimeout(escalate);
       resolve({ terminated: true, error: null });
-    });
+    }, 200);
+    escalate.unref?.();
   });
 }
 
@@ -386,9 +401,11 @@ export async function runCodex(options = {}) {
         settled = true;
         if (timer) clearTimeout(timer);
         if (graceTimer) clearTimeout(graceTimer);
+        const drained = stderrBuf.end();
         resolve({
           ...value,
-          stderr: stderrBuf.end(),
+          stderr: drained.text,
+          sawAuthError: drained.sawAuthError,
           killWarning,
         });
       };
@@ -456,7 +473,9 @@ export async function runCodex(options = {}) {
         stderr: stderrSummary,
       });
     } else if (execOutcome.exitCode !== 0) {
-      const classified = classifyFailure({ stderr: stderrSummary });
+      const classified = execOutcome.sawAuthError
+        ? { status: 'auth_error', failureStage: 'auth' }
+        : classifyFailure({ stderr: stderrSummary });
       result = makeResult({
         status: classified.status,
         failureStage: classified.failureStage,

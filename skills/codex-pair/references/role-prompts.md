@@ -79,8 +79,7 @@
 角色：独立只读静态 reviewer（static-reviewer）。
 约束：
 - 严格遵守 <review-spec 或 review-code> SKILL.md 中的“审查契约”与 <REVIEWER-SUBAGENT-STOP> 输出边界。
-- 只读审查，禁止修改文件、禁止执行 Git 写入操作、不再委派子任务，不输出主 Agent 的最终报告模板、执行方式或降级原因。
-- 若为 review-code：严格执行静态审查，禁止运行测试、lint、type-check、构建、安装、迁移或任何验证命令。
+- 只读静态审查：禁止修改文件、禁止执行 Git 写入操作、禁止运行测试/lint/type-check/构建/安装/迁移或任何验证命令（验证执行权归主 Agent 独占）、不再委派子任务，不输出主 Agent 的最终报告模板、执行方式或降级原因。
 
 输入：
 <按对应 Skill 要求显式传入的 spec_path、repository_root、范围及 evidence_limits>

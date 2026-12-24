@@ -251,10 +251,10 @@ test('runCodex classifies all five Fail-open failure modes, handles sync spawn/t
     assert.equal(missing.failureStage, 'spawn');
     assert.ok(missing.error);
 
-    // 2. auth_error
+    // 2. auth_error (even when followed by >20KB of verbose trailing stderr)
     const authBin = await createFakeCodex(
       sandbox,
-      `console.error('Error: Not logged in. Please run codex login (401 Unauthorized)'); process.exit(1);`,
+      `console.error('Error: Not logged in. Please run codex login (401 Unauthorized)\\n' + 'debug trailing log\\n'.repeat(1500)); process.exit(1);`,
       'auth',
     );
     const authRes = await runCodex({
@@ -345,7 +345,13 @@ test('runCodex classifies all five Fail-open failure modes, handles sync spawn/t
     assert.equal(badTmp.ok, false);
     assert.equal(badTmp.failureStage, 'tempdir');
 
-    // 8. cleanup failure is explicitly surfaced without overwriting primary result
+    // Verify all prior normal/failure runs (1-7) left zero residual temp directories
+    const remainingBeforeCleanupTest = await readdir(tempRoot);
+    assert.deepEqual(remainingBeforeCleanupTest, [], 'failed runs 1-7 must leave no residual temp dirs');
+
+    // 8. cleanup failure is explicitly surfaced in an isolated temp root without overwriting primary result
+    const isolatedCleanupRoot = path.join(sandbox, 'tmp-cleanup-fail');
+    await mkdir(isolatedCleanupRoot, { recursive: true });
     const okBin = await createFakeCodex(
       sandbox,
       `
@@ -360,20 +366,14 @@ writeFileSync(args[args.indexOf('-o') + 1], 'done', 'utf8');
       role: 'spec-challenger',
       prompt: 'test',
       codexBin: okBin,
-      tmpBaseDir: tempRoot,
+      tmpBaseDir: isolatedCleanupRoot,
       rmFn: async () => {
         throw new Error('EBUSY simulated lock');
       },
     });
     assert.equal(cleanupFail.ok, true);
     assert.match(cleanupFail.cleanupError, /EBUSY simulated lock/u);
-
-    // Clean up the intentionally leaked temp dir from test 8 before asserting tempRoot empty.
-    for (const entry of await readdir(tempRoot)) {
-      await rm(path.join(tempRoot, entry), { recursive: true, force: true });
-    }
-    const remainingTemp = await readdir(tempRoot);
-    assert.deepEqual(remainingTemp, []);
+    assert.equal((await readdir(isolatedCleanupRoot)).length, 1);
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
