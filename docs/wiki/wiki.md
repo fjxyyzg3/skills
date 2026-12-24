@@ -34,4 +34,4 @@
 
 ## 顶层目录
 
-暂无子目录。
+- [codex-pair.md](codex-pair.md)：主 Agent 与 Codex CLI 结对协作架构、角色边界与固定只读调用约定。

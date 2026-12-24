@@ -30,7 +30,7 @@ description: 调查 bug、测试失败、异常、错误行为、偶发问题、
 4. **验证假设**：列出 3–5 个排序后的可证伪假设及预测（“若 X 是原因，改 Y 消失 / 改 Z 更明显”），展示给用户（用户不在则按序推进）。每轮只测 top 1、一次只改一个变量。临时埋点须服务具体预测，优先调试器/REPL/profiler/二分，日志打在边界并带唯一标记（如 `[DEBUG-a4f2]`）。
    - **flaky / race / timeout**：等待真实条件（事件、ready、计数、队列空、请求完成），不猜 `sleep`。
    - **纵深防御**：非法数据、危险状态或错误环境根因须沿数据流补入口/业务/环境守卫。
-   - **Codex 按需会诊（`codex-pair`）**：由主 Agent 主导复现与验证；当连续 2 轮核心假设未命中、涉及复杂并发/状态机/底层语义或需独立反例校验时，可按需调用 `codex-pair`（角色：`debug-consultant`，只读、上下文隔离：仅传最小复现信号、精确报错/调用栈、相关文件路径与已排除假设）。Codex 给出的假设须经主 Agent 单变量实证通过后才可写入第 5 步诊断结论，严禁把未验证推断当作已证实根因；若 `codex` CLI 调用失败，显式记录降级原因并继续由主 Agent 调查。
+   - **Codex 按需会诊（`codex-pair`）**：由主 Agent 主导复现与验证；当连续 2 轮核心假设未命中、涉及复杂并发/状态机/底层语义或需独立反例校验时，可按需调用 `codex-pair`（角色：`debug-consultant`，只读、上下文隔离：仅传最小复现信号、精确报错/调用栈、相关文件路径与已排除假设；脚本不可用时兜底直调 `codex exec -m gpt-6.3-astra --effort max -s read-only --ephemeral --no-read-memories -C <repo> -o <tmpOut> -` 经 stdin 传提示词并在读取后清理 `<tmpOut>`）。Codex 给出的假设须经主 Agent 单变量实证通过后才可写入第 5 步诊断结论，严禁把未验证推断当作已证实根因；若 `codex` CLI 调用失败，显式记录降级原因并继续由主 Agent 调查。
 5. **提交诊断结论与修复计划**：包含**根因**、**证据**、**修复方案**（含修改位置、理由与排除替代方案）、**验证计划**、**Git 计划**（确认后由 `implement` 继承或 `prepare` 并负责 `checkpoint`/`finalize`）与**风险**。根因仍是猜测时明确说“还不能修”，回第 4 步。
 6. **等待批准并交接 `implement`**：用户看到第 5 步完整结论后明确同意，形成修复契约并用 `node <skill>/scripts/validate-fix-contract.mjs --stdin --git-state <prepared|unprepared>` 校验无缺失或猜测词：
    ```yaml

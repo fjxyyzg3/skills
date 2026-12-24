@@ -74,7 +74,7 @@ description: Implement approved product, code, or bug-fix work end to end after 
 
 1. 核对覆盖全部 `source` 硬约束与修复边界，执行并记录逐项验收结果与实际验证证据；任一必需验收失败或未执行时不得以 `complete` 结束。
 2. 按 `scope` 的「wiki 落地判断」复核 `wiki_target` 并调用 `wiki` 同步实际结果（无需用户单独确认；无需更新则跳过）。
-3. **Codex 异构盲审（`codex-pair`）**：在 `git-workflow` `finalize` 前，自动调用 `codex-pair`（角色：`code-blind-reviewer`，只读、上下文隔离：仅传 `source`、仓库/worktree 根目录、本次实现的 commits 与本地变更范围及证据边界，不附带主 Agent 推理辩护）执行异构盲审：
+3. **Codex 异构盲审（`codex-pair`）**：在 `git-workflow` `finalize` 前，自动调用 `codex-pair`（角色：`code-blind-reviewer`，只读、上下文隔离：仅传 `source`、仓库/worktree 根目录、本次实现的 commits 与本地变更范围及证据边界，不附带主 Agent 推理辩护；若无法定位 `codex-pair` 脚本，兜底直调 `codex exec -m gpt-6.3-astra --effort max -s read-only --ephemeral --no-read-memories -C <repo> -o <tmpOut> -` 经 stdin 传入隔离提示词并在读取后清理 `<tmpOut>`）执行异构盲审：
    - 主 Agent 须用代码、文档或测试事实逐条核实每条 Finding（不盲从，采纳与反驳均留依据）。
    - 确属实且不改变 `source` 决策边界与修复范围的 `P0 / P1`：由主 Agent 独占修复、重跑相关验证与回归，再触发最多 1 轮 Codex 复核（仅聚焦修复改动与未结 Finding）。
    - 涉及改变需求/技术决策、扩大范围，或 1 轮复核后仍未收敛的 `P0`：停止自动收尾，汇总双方论据与证据交用户拍板（未解决前不得以 `complete` `finalize`，按真实状态以 `awaiting_review` 或 `blocked` 处理）。

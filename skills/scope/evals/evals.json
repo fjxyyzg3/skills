@@ -89,11 +89,12 @@
     {
       "id": 8,
       "prompt": "一项中大需求已经完成设计确认，用户选择落 spec，AI 已自行确定 wiki 目标。请生成待批准 spec 并进入等待审阅状态。",
-      "expected_output": "scope 在一次 prepare 建立的连续 Git 生命周期内写入、自审并等待用户修改或批准；批准前不 checkpoint、不 finalize，也不调用 implement。",
+      "expected_output": "scope 在一次 prepare 建立的连续 Git 生命周期内写入 spec、运行 validate-spec.mjs 与自审，随后自动经 codex-pair（spec-challenger）做一轮只读方案挑刺，核实并修正客观错误后重跑校验（若 CLI 失败则显式披露降级原因），再连同未决取舍分歧请用户审阅；批准前不 checkpoint、不 finalize，也不调用 implement。",
       "files": [],
       "expectations": [
         "写 spec 前已执行 Git prepare",
-        "完整自审通过后直接请用户审阅",
+        "校验与自审通过后自动触发 codex-pair（spec-challenger）挑刺，或失败时显式披露降级原因，再请用户审阅",
+        "对 Codex 发现逐条核实，修正客观错误后重跑 validate-spec.mjs，取舍分歧保留交用户决定",
         "审阅和修改期间沿用首次 prepare 的 Git 上下文，不重复 prepare、checkpoint 或 finalize",
         "用户批准前没有调用 implement"
       ]

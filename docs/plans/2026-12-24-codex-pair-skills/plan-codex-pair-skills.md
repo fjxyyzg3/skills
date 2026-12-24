@@ -85,7 +85,7 @@
 
 **Acceptance:** `docs/wiki/codex-pair.md` 准确沉淀主 Agent + Codex CLI 结对架构并保持 Driver 身份中立，`docs/wiki/wiki.md` 顶层目录同步指向该页并通过 `wiki-tool.mjs validate`；全部受影响 Skill 单测与关键词中立性扫描通过；本机执行一次真实只读 `run-codex.mjs` 冒烟/盲审调用并验证工作区无未跟踪临时文件残留。
 
-- [ ] **Step 1 (Wiki):** 按 `wiki` skill 规范创建 `docs/wiki/codex-pair.md`（首行摘要 + H1 + 架构/角色/参数/降级约束 + 真实来源路径）并更新 `docs/wiki/wiki.md` 顶层目录，运行 `node skills/wiki/scripts/wiki-tool.mjs validate docs/wiki` 确认通过。
-- [ ] **Step 2 (Full Regression & Neutrality Check):** 运行全部受影响 Skill 的 `node --test` 套件，并对全部新增/修改的 Skill 与 Wiki 文件执行 Driver 身份词（`AGY`、`Antigravity`、`Gemini`、`Claude`）扫描确认零违规。
+- [x] **Step 1 (Wiki):** 按 `wiki` skill 规范创建 `docs/wiki/codex-pair.md`（首行摘要 + H1 + 架构/角色/参数/降级约束 + 真实来源路径）并更新 `docs/wiki/wiki.md` 顶层目录，运行 `node skills/wiki/scripts/wiki-tool.mjs validate docs/wiki` 确认通过。
+- [x] **Step 2 (Full Regression & Neutrality Check):** 运行全部受影响 Skill 的 `node --test` 套件，并对全部新增/修改的 Skill 与 Wiki 文件执行 Driver 身份词（`AGY`、`Antigravity`、`Gemini`、`Claude`）扫描确认零违规。
 - [ ] **Step 3 (Live Read-only Smoke & Blind Review):** 调用 `node skills/codex-pair/scripts/run-codex.mjs` 对本次实现执行真实只读冒烟/异构盲审，检查结构化 JSON 输出与 `git status -sb` 确认目标工作区零临时文件污染；若 Codex 提出实质 `P0/P1`，按 Spec 核实、修复、重跑验证并最多复核 1 轮。
 - [ ] **Step 4 (Checkpoint & Finalize):** 通过 `git-workflow` 提交 Wiki 及任何复核修复变更的 checkpoint，随后按偏好执行 `git-workflow finalize`（同步、push、合入干净 `main`、push `main` 并清理 worktree 与分支）。

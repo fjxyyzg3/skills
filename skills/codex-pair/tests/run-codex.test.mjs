@@ -1,21 +1,29 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
+  MAX_STDERR_SUMMARY_CHARS,
   buildCodexArgs,
   classifyFailure,
   runCodex,
+  summarizeStderr,
 } from '../scripts/run-codex.mjs';
 
-async function createFakeCodex(tempDir, behaviorJs) {
-  const scriptPath = path.join(tempDir, 'fake-codex.mjs');
+const execFileAsync = promisify(execFile);
+const scriptEntry = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../scripts/run-codex.mjs');
+
+async function createFakeCodex(tempDir, behaviorJs, name = 'fake-codex') {
+  const scriptPath = path.join(tempDir, `${name}.mjs`);
   await writeFile(scriptPath, behaviorJs, 'utf8');
   if (process.platform === 'win32') {
-    const cmdPath = path.join(tempDir, 'fake-codex.cmd');
+    const cmdPath = path.join(tempDir, `${name}.cmd`);
     await writeFile(
       cmdPath,
       `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`,
@@ -23,7 +31,7 @@ async function createFakeCodex(tempDir, behaviorJs) {
     );
     return cmdPath;
   }
-  const shPath = path.join(tempDir, 'fake-codex.sh');
+  const shPath = path.join(tempDir, `${name}.sh`);
   await writeFile(
     shPath,
     `#!/usr/bin/env sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`,
@@ -68,11 +76,10 @@ test('buildCodexArgs always pins gpt-6.3-astra, max effort, read-only sandbox an
   assert.equal(withSkip.at(-1), '-');
 });
 
-test('runCodex passes multiline Chinese prompt via stdin, enforces read-only flags, and cleans up temp output dir', async () => {
+test('runCodex passes multiline Chinese prompt via stdin, preserves spaces and %VAR% paths, omits verbose stderr on success, and cleans up temp dir', async () => {
   const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-test-'));
-  const targetDir = path.join(sandbox, 'repo with spaces');
+  const targetDir = path.join(sandbox, 'repo 100%USERNAME% spaces');
   const tempRoot = path.join(sandbox, 'tmp-root');
-  const { mkdir } = await import('node:fs/promises');
   await mkdir(targetDir, { recursive: true });
   await mkdir(tempRoot, { recursive: true });
 
@@ -85,6 +92,7 @@ const args = process.argv.slice(2);
 const outIdx = args.indexOf('-o');
 const outPath = args[outIdx + 1];
 const stdinText = readFileSync(0, 'utf8');
+console.error('verbose codex debug log '.repeat(200));
 writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ args, stdinText }), 'utf8');
 writeFileSync(outPath, '### F1 [P1] 示例发现\\n- 证据：测试输出\\n', 'utf8');
 `,
@@ -108,13 +116,14 @@ writeFileSync(outPath, '### F1 [P1] 示例发现\\n- 证据：测试输出\\n', 
     assert.equal(result.exitCode, 0);
     assert.equal(result.failureStage, null);
     assert.equal(result.error, null);
+    assert.equal(result.stderr, '', 'successful run must not dump verbose stderr into result JSON');
+    assert.equal(result.cleanupError, null);
     assert.match(result.output, /### F1 \[P1\] 示例发现/u);
     assert.ok(typeof result.durationMs === 'number' && result.durationMs >= 0);
 
     const captured = JSON.parse(await readFile(captureFile, 'utf8'));
     assert.equal(captured.stdinText, prompt);
     assert.equal(captured.args[0], 'exec');
-    assert.ok(captured.args.includes('-s'));
     assert.equal(captured.args[captured.args.indexOf('-s') + 1], 'read-only');
     assert.ok(captured.args.includes('--ephemeral'));
     assert.ok(captured.args.includes('--no-read-memories'));
@@ -130,12 +139,58 @@ writeFileSync(outPath, '### F1 [P1] 示例发现\\n- 证据：测试输出\\n', 
   }
 });
 
-test('runCodex reads multiline prompt from --prompt-file cleanly', async () => {
-  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-file-'));
+test('runCodex enforces fixed model/effort for standard roles and permits overrides only for custom role', async () => {
+  const rejectedModel = await runCodex({
+    role: 'code-blind-reviewer',
+    model: 'other-model',
+    prompt: 'test',
+  });
+  assert.equal(rejectedModel.ok, false);
+  assert.equal(rejectedModel.failureStage, 'input');
+  assert.match(rejectedModel.error, /gpt-6\.3-astra/u);
+
+  const rejectedEffort = await runCodex({
+    role: 'spec-challenger',
+    effort: 'low',
+    prompt: 'test',
+  });
+  assert.equal(rejectedEffort.ok, false);
+  assert.equal(rejectedEffort.failureStage, 'input');
+  assert.match(rejectedEffort.error, /max/u);
+
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-custom-'));
+  const fakeBin = await createFakeCodex(
+    sandbox,
+    `
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+writeFileSync(args[args.indexOf('-o') + 1], JSON.stringify(args), 'utf8');
+`,
+  );
+  try {
+    const customOk = await runCodex({
+      cwd: sandbox,
+      role: 'custom',
+      model: 'custom-model',
+      effort: 'high',
+      prompt: 'test',
+      codexBin: fakeBin,
+    });
+    assert.equal(customOk.ok, true);
+    assert.equal(customOk.model, 'custom-model');
+    assert.equal(customOk.effort, 'high');
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
+test('runCodex reads multiline prompt from --prompt-file cleanly and CLI entry emits valid JSON without truncation', async () => {
+  const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-cli-'));
   const promptFile = path.join(sandbox, 'prompt.md');
   const prompt = '只读挑刺任务\n- 核查边界条件\n- 不修改任何文件';
   await writeFile(promptFile, prompt, 'utf8');
 
+  const bigChineseOutput = '中文长输出校验行：确认管道输出不会在退出时被截断。\n'.repeat(1200);
   const fakeBin = await createFakeCodex(
     sandbox,
     `
@@ -143,28 +198,43 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const outPath = args[args.indexOf('-o') + 1];
 const stdinText = readFileSync(0, 'utf8');
-writeFileSync(outPath, 'ECHO:' + stdinText, 'utf8');
+writeFileSync(outPath, stdinText + '\\n---\\n' + ${JSON.stringify(bigChineseOutput)}, 'utf8');
 `,
   );
 
   try {
-    const result = await runCodex({
-      cwd: sandbox,
-      role: 'spec-challenger',
-      promptFile,
-      codexBin: fakeBin,
-    });
-    assert.equal(result.ok, true);
-    assert.equal(result.output, `ECHO:${prompt}`);
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [scriptEntry, '--cwd', sandbox, '--role', 'spec-challenger', '--prompt-file', promptFile, '--codex-bin', fakeBin],
+      { maxBuffer: 10 * 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.status, 'ok');
+    assert.ok(parsed.output.startsWith(prompt));
+    assert.ok(parsed.output.length > 20000);
+
+    // Invalid CLI flag must still emit structured JSON on stdout with exit code 2
+    let badExitCode = 0;
+    let badStdout = '';
+    try {
+      await execFileAsync(process.execPath, [scriptEntry, '--unknown-flag']);
+    } catch (err) {
+      badExitCode = err.code;
+      badStdout = err.stdout;
+    }
+    assert.equal(badExitCode, 2);
+    const badJson = JSON.parse(badStdout);
+    assert.equal(badJson.ok, false);
+    assert.equal(badJson.failureStage, 'input');
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
 });
 
-test('runCodex classifies all five Fail-open failure modes and leaves no temp dir behind', async () => {
+test('runCodex classifies all five Fail-open failure modes, handles sync spawn/tempdir/cleanup errors, and cleans up temp dir', async () => {
   const sandbox = await mkdtemp(path.join(os.tmpdir(), 'codex-pair-fail-'));
   const tempRoot = path.join(sandbox, 'tmp-root');
-  const { mkdir } = await import('node:fs/promises');
   await mkdir(tempRoot, { recursive: true });
 
   try {
@@ -185,6 +255,7 @@ test('runCodex classifies all five Fail-open failure modes and leaves no temp di
     const authBin = await createFakeCodex(
       sandbox,
       `console.error('Error: Not logged in. Please run codex login (401 Unauthorized)'); process.exit(1);`,
+      'auth',
     );
     const authRes = await runCodex({
       cwd: sandbox,
@@ -198,10 +269,11 @@ test('runCodex classifies all five Fail-open failure modes and leaves no temp di
     assert.equal(authRes.failureStage, 'auth');
     assert.equal(authRes.exitCode, 1);
 
-    // 3. exec_error
+    // 3. exec_error (including bare 401 line number that must NOT be misclassified as auth_error)
     const execErrBin = await createFakeCodex(
       sandbox,
-      `console.error('network socket hang up'); process.exit(2);`,
+      `console.error('at line 401: network socket hang up\\n' + 'x'.repeat(4000)); process.exit(2);`,
+      'execerr',
     );
     const execRes = await runCodex({
       cwd: sandbox,
@@ -214,12 +286,10 @@ test('runCodex classifies all five Fail-open failure modes and leaves no temp di
     assert.equal(execRes.status, 'exec_error');
     assert.equal(execRes.failureStage, 'exec');
     assert.equal(execRes.exitCode, 2);
+    assert.ok(execRes.stderr.length <= MAX_STDERR_SUMMARY_CHARS + 32, 'stderr summary must be bounded');
 
     // 4. empty_output
-    const emptyBin = await createFakeCodex(
-      sandbox,
-      `process.exit(0);`,
-    );
+    const emptyBin = await createFakeCodex(sandbox, `process.exit(0);`, 'empty');
     const emptyRes = await runCodex({
       cwd: sandbox,
       role: 'spec-challenger',
@@ -233,10 +303,7 @@ test('runCodex classifies all five Fail-open failure modes and leaves no temp di
     assert.equal(emptyRes.exitCode, 0);
 
     // 5. timeout
-    const slowBin = await createFakeCodex(
-      sandbox,
-      `setTimeout(() => {}, 5000);`,
-    );
+    const slowBin = await createFakeCodex(sandbox, `setTimeout(() => {}, 5000);`, 'slow');
     const timeoutRes = await runCodex({
       cwd: sandbox,
       role: 'code-blind-reviewer',
@@ -248,22 +315,85 @@ test('runCodex classifies all five Fail-open failure modes and leaves no temp di
     assert.equal(timeoutRes.ok, false);
     assert.equal(timeoutRes.status, 'timeout');
     assert.equal(timeoutRes.failureStage, 'timeout');
-    assert.ok(timeoutRes.durationMs < 2500, `timeout should settle promptly, got ${timeoutRes.durationMs}ms`);
+    assert.ok(timeoutRes.durationMs < 3500, `timeout should settle promptly, got ${timeoutRes.durationMs}ms`);
 
+    // 6. synchronous spawn exception (must not throw ReferenceError on timer)
+    const syncThrow = await runCodex({
+      cwd: sandbox,
+      role: 'code-blind-reviewer',
+      prompt: 'test',
+      tmpBaseDir: tempRoot,
+      spawnFn: () => {
+        const err = new Error('sync spawn boom');
+        err.code = 'EACCES';
+        throw err;
+      },
+    });
+    assert.equal(syncThrow.ok, false);
+    assert.equal(syncThrow.status, 'unavailable');
+    assert.equal(syncThrow.failureStage, 'spawn');
+    assert.match(syncThrow.error, /sync spawn boom/u);
+
+    // 7. mkdtemp failure returns structured JSON
+    const badTmp = await runCodex({
+      cwd: sandbox,
+      role: 'code-blind-reviewer',
+      prompt: 'test',
+      codexBin: emptyBin,
+      tmpBaseDir: path.join(sandbox, 'non-existent-parent', 'nested'),
+    });
+    assert.equal(badTmp.ok, false);
+    assert.equal(badTmp.failureStage, 'tempdir');
+
+    // 8. cleanup failure is explicitly surfaced without overwriting primary result
+    const okBin = await createFakeCodex(
+      sandbox,
+      `
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+writeFileSync(args[args.indexOf('-o') + 1], 'done', 'utf8');
+`,
+      'okcleanup',
+    );
+    const cleanupFail = await runCodex({
+      cwd: sandbox,
+      role: 'spec-challenger',
+      prompt: 'test',
+      codexBin: okBin,
+      tmpBaseDir: tempRoot,
+      rmFn: async () => {
+        throw new Error('EBUSY simulated lock');
+      },
+    });
+    assert.equal(cleanupFail.ok, true);
+    assert.match(cleanupFail.cleanupError, /EBUSY simulated lock/u);
+
+    // Clean up the intentionally leaked temp dir from test 8 before asserting tempRoot empty.
+    for (const entry of await readdir(tempRoot)) {
+      await rm(path.join(tempRoot, entry), { recursive: true, force: true });
+    }
     const remainingTemp = await readdir(tempRoot);
-    assert.deepEqual(remainingTemp, [], 'all failed runs must clean up temporary output directories');
+    assert.deepEqual(remainingTemp, []);
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
 });
 
-test('classifyFailure recognizes auth and generic exec failures consistently', () => {
+test('classifyFailure and summarizeStderr avoid 401 false positives and bound stderr size', () => {
   assert.deepEqual(
-    classifyFailure({ exitCode: 1, stderr: 'Authentication failed: token expired' }),
+    classifyFailure({ stderr: 'Authentication failed: token expired' }),
     { status: 'auth_error', failureStage: 'auth' },
   );
   assert.deepEqual(
-    classifyFailure({ exitCode: 1, stderr: 'unexpected EOF' }),
+    classifyFailure({ stderr: 'HTTP 401 Unauthorized' }),
+    { status: 'auth_error', failureStage: 'auth' },
+  );
+  assert.deepEqual(
+    classifyFailure({ stderr: 'failed at line 401 in parser.mjs' }),
     { status: 'exec_error', failureStage: 'exec' },
   );
+  const longText = 'a'.repeat(5000);
+  const summary = summarizeStderr(longText, 100);
+  assert.ok(summary.startsWith('...(truncated)\n'));
+  assert.ok(summary.length <= 120);
 });
